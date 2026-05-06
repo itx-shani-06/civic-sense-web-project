@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CivicSense — Civic Issue Portal</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous" />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script src="https://unpkg.com/react@18.3.1/umd/react.development.js" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" crossorigin="anonymous"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body, #root { height: 100%; }
+    body { font-family: 'DM Sans', sans-serif; -webkit-font-smoothing: antialiased; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: oklch(80% 0.006 250); border-radius: 3px; }
+    input:focus, textarea:focus, select:focus { border-color: oklch(50% 0.08 250) !important; box-shadow: 0 0 0 3px oklch(50% 0.08 250 / 0.12); }
+    button:active { opacity: 0.85; }
+    .splash {
+      position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+      background: oklch(96% 0.008 250); color: oklch(45% 0.04 250); font-family: 'DM Sans', sans-serif;
+    }
+  </style>
+</head>
+<body>
+  <div id="root">
+    <div class="splash">Loading CivicSense…</div>
+  </div>
+
+  <script type="text/babel" src="app-data.jsx"></script>
+  <script type="text/babel" src="app-auth.jsx"></script>
+  <script type="text/babel" src="app-citizen.jsx"></script>
+  <script type="text/babel" src="app-authority.jsx"></script>
+  <script type="text/babel" src="app-official.jsx"></script>
+  <script type="text/babel" src="tweaks-panel.jsx"></script>
+
+  <script type="text/babel">
+    function App() {
+      const [user, setUser] = React.useState(null);
+      const [issues, setIssues] = React.useState([]);
+      const [loading, setLoading] = React.useState(true);
+      const [bootError, setBootError] = React.useState("");
+
+      // Restore session on mount
+      React.useEffect(() => {
+        let cancelled = false;
+        (async () => {
+          if (api.token()) {
+            try {
+              const u = await api.me();
+              if (!cancelled) setUser(u);
+            } catch (e) {
+              api.logout();
+            }
+          }
+          if (!cancelled) setLoading(false);
+        })();
+        return () => { cancelled = true; };
+      }, []);
+
+      // After user is set, fetch issues + officials
+      React.useEffect(() => {
+        if (!user) {
+          setIssues([]);
+          return;
+        }
+        let cancelled = false;
+        (async () => {
+          try {
+            const [list, _officials] = await Promise.all([
+              api.listIssues(),
+              api.refreshOfficials(),
+            ]);
+            if (!cancelled) setIssues(list);
+          } catch (e) {
+            if (!cancelled) setBootError(e.message || "Could not load data");
+          }
+        })();
+        return () => { cancelled = true; };
+      }, [user?.id]);
+
+      function handleLogin(account) { setUser(account); }
+      function handleLogout() {
+        api.logout();
+        setUser(null);
+      }
+
+      if (loading) {
+        return <div className="splash">Loading CivicSense…</div>;
+      }
+
+      if (bootError) {
+        return (
+          <div className="splash" style={{ flexDirection: "column", gap: 12, padding: 32, textAlign: "center" }}>
+            <div style={{ fontWeight: 700, color: "#dc2626" }}>Couldn't reach the server</div>
+            <div style={{ fontSize: 13, maxWidth: 400 }}>{bootError}</div>
+            <button onClick={() => location.reload()} style={{ marginTop: 8, padding: "8px 16px", borderRadius: 8, border: "1.5px solid oklch(22% 0.07 250)", background: "oklch(22% 0.07 250)", color: "white", fontFamily: "'DM Sans', sans-serif", cursor: "pointer", fontSize: 13, fontWeight: 600 }}>Retry</button>
+          </div>
+        );
+      }
+
+      return (
+        <React.Fragment>
+          {!user && <AuthScreen onLogin={handleLogin} />}
+          {user && user.role === "citizen"   && <CitizenApp      user={user} issues={issues} setIssues={setIssues} onLogout={handleLogout} />}
+          {user && user.role === "authority" && <AuthorityApp    user={user} issues={issues} setIssues={setIssues} onLogout={handleLogout} />}
+          {user && user.role === "official"  && <FieldOfficialApp user={user} issues={issues} setIssues={setIssues} onLogout={handleLogout} />}
+        </React.Fragment>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>
