@@ -1,46 +1,75 @@
-# CivicSense — Civic Issue Reporting Portal
+# CivicSense v2 — Real-time Civic Issue Portal
 
-A full-stack MERN application where citizens report civic issues (potholes,
-broken street lights, garbage, water problems, encroachment, public-property
-damage), authorities review and assign them, and field officials resolve them
-on the ground. Citizens, authorities, and officials all log in to **the same
+A full-stack MERN application with **live updates** powered by Socket.IO.
+Citizens file complaints, authorities see them appear instantly on their
+dashboard, assign them to field officials, who see the new tasks in real
+time and resolve them on the ground. All three roles log in to the **same
 URL** — the role on their account decides what they see.
+
+## What changed in v2
+
+- **Three separate user collections** (`citizens`, `authorities`, `officials`)
+  instead of one `users` collection — cleaner separation, role-specific fields,
+  easier to query and scale.
+- **MERN-standard folder layout** with `controllers/` extracted out of `routes/`.
+- **Live updates via Socket.IO** with role-based rooms — no polling, no refresh.
+- **Toast notifications** for live events (new complaint, assignment, status change).
+- **Animated counters**, **pulse-on-new** highlight, **skeleton loaders**,
+  **page transitions**, and a **live connection indicator** in every sidebar.
+- **Activity feed** on the authority dashboard showing real-time events.
+- **In-call upvote tracking** (one per user, persisted in DB).
+- **Internal remarks / activity log** on every issue.
 
 ## Stack
 
-- **MongoDB** — data store (users, issues)
-- **Node.js + Express** — REST API and static file server
-- **React 18** — UI (loaded as UMD + in-browser Babel; no build step required)
+- **MongoDB** — three collections (`citizens`, `authorities`, `officials`) + `issues`
+- **Node.js + Express** — REST API + static frontend
+- **Socket.IO** — real-time push, JWT-authenticated rooms per role
+- **React 18** — UMD + in-browser Babel (no build step)
 - **JWT + bcrypt** — auth
 
-The Express server serves both the API (`/api/*`) and the frontend
-(`/public`) on a single port — there is only one URL to open.
+The Express server hosts the API (`/api/*`), the WebSocket (`ws://`),
+and the React frontend on a single port.
 
 ## Project layout
 
 ```
 civic sense we project/
-├── server.js              Express app, Mongo connect, route registration
-├── seed.js                Drops + reseeds demo users and issues
+├── server.js                  Express + Socket.IO bootstrapping
+├── socket.js                  Room helpers + emit functions
+├── seed.js                    Drops + reseeds three collections
 ├── package.json
-├── .env                   PORT, MONGODB_URI, JWT_SECRET
-├── models/
-│   ├── User.js
+├── .env                       PORT, MONGODB_URI, JWT_SECRET
+│
+├── models/                    ── Mongoose schemas (one collection each)
+│   ├── Citizen.js
+│   ├── Authority.js
+│   ├── Official.js
 │   └── Issue.js
+│
 ├── middleware/
-│   └── auth.js            requireAuth, requireRole, signToken
-├── routes/
-│   ├── auth.js            /api/auth/{register, login, me, demo-accounts}
-│   ├── issues.js          /api/issues  (list, create, update, upvote, delete)
-│   └── officials.js       /api/officials
-└── public/                Served as static
-    ├── index.html         Boot file (UMD React + Babel + JSX)
-    ├── app-data.jsx       Constants + window.api client
-    ├── app-auth.jsx       Login / Register screen
-    ├── app-citizen.jsx    Citizen dashboard, submit, my complaints
-    ├── app-authority.jsx  Authority dashboard, all issues, officials
-    ├── app-official.jsx   Official task list, task detail
-    └── tweaks-panel.jsx   Stub
+│   └── auth.js                requireAuth, requireRole, signToken (role-aware)
+│
+├── controllers/               ── Business logic (no Express)
+│   ├── authController.js
+│   ├── issueController.js
+│   └── officialController.js
+│
+├── routes/                    ── Thin HTTP wrappers
+│   ├── auth.js
+│   ├── issues.js
+│   └── officials.js
+│
+└── public/                    ── Served as static
+    ├── index.html             Boots React, manages socket lifecycle
+    ├── styles.css             Design tokens, animations, components
+    ├── app-data.jsx           Constants + `window.api` + socket client
+    ├── app-toast.jsx          Toast notification system
+    ├── app-shared.jsx         Sidebar, StatCard, Card, IssueRow, Skeletons…
+    ├── app-auth.jsx           Login / Register
+    ├── app-citizen.jsx        Citizen dashboard, submit, my complaints
+    ├── app-authority.jsx      Authority dashboard, all issues, officials
+    └── app-official.jsx       Official task list, task detail
 ```
 
 ## Setup
@@ -58,11 +87,17 @@ civic sense we project/
 npm install
 ```
 
-### 3. Seed the database (creates demo users + sample issues)
+### 3. Seed the database
 
 ```bash
 npm run seed
 ```
+
+This wipes all four collections and inserts:
+- 4 citizens (incl. **Usman**, **Aryan**, **Priya**, **Ravi**)
+- 1 authority (**Commissioner Verma**)
+- 5 officials (incl. **Faiq**, **Suresh**, **Deepak**, **Meena**, **Rajan**)
+- 9 sample issues spread across the workflow
 
 ### 4. Start the server
 
@@ -72,68 +107,81 @@ npm start
 
 Open **http://localhost:5000** in your browser.
 
-## Demo accounts
+> **See the live updates**: open two browser windows side-by-side. Log in as
+> a Citizen (e.g. Usman) on the left and the Authority on the right. File a
+> complaint as the citizen — it pops onto the authority's dashboard within
+> milliseconds, with a toast and a pulse animation. Assign it to Faiq —
+> Faiq's task list updates the moment he's logged in.
 
-After running `npm run seed`, you can log in with any of these:
+## Demo accounts
 
 | Role           | Email                     | Password   |
 | -------------- | ------------------------- | ---------- |
+| Citizen        | usman@email.com           | pass123    |
 | Citizen        | aryan@email.com           | pass123    |
 | Citizen        | priya@email.com           | pass123    |
 | Authority      | commissioner@civis.gov    | admin123   |
+| Field Official | faiq@civis.gov            | off123     |
 | Field Official | suresh@civis.gov          | off123     |
 | Field Official | deepak@civis.gov          | off123     |
 
-You can also register your own account from the same login screen — pick
-the role (Citizen / Authority / Field Official) and fill in the form.
+The login screen lists clickable demo accounts that autofill the form.
 
-## How the three roles work
-
-- **Citizen** — Reports issues with title, category, location, priority and
-  description. Tracks the resolution status of their own complaints. Can
-  upvote any issue in the community feed.
-- **Authority** — Sees all issues across the city on a map and in a sortable
-  table. Updates status, assigns issues to a Field Official, and adds
-  internal notes.
-- **Field Official** — Sees only the issues assigned to them. Marks issues
-  as `In Progress` or `Resolved` from the field, and submits remarks.
-
-The status workflow:
+## How real-time works
 
 ```
-Pending → Under Review → Assigned → In Progress → Resolved
+                           ┌──────────────────────┐
+   Citizen ──── POST ──▶   │   /api/issues        │
+                           │   (issueController)  │
+                           └─────────┬────────────┘
+                                     │ saves to MongoDB
+                                     ▼
+                           ┌──────────────────────┐
+                           │  socket.js emits to  │
+                           │  the right rooms     │
+                           └─────────┬────────────┘
+                                     │
+                ┌────────────────────┼────────────────────┐
+                ▼                    ▼                    ▼
+        room: "authority"   room: citizen:<id>    room: official:<id>
+        (all authorities    (the reporter, on     (the assigned official)
+         see new issue)      every tab)
 ```
+
+Rooms are joined automatically on socket connection based on the JWT role.
+Authorities join `authority`, every other user joins their personal room.
+The frontend listens for `issue:created` / `issue:updated` / `issue:deleted`
+and reconciles state without a refetch.
 
 ## API reference
 
-All endpoints below `/api/issues` and `/api/officials` require a
-`Authorization: Bearer <token>` header.
+All endpoints below `/api/issues` and `/api/officials` require
+`Authorization: Bearer <token>`.
 
 ### Auth
 
-| Method | Path                       | Body / Query                            | Notes                                  |
-| ------ | -------------------------- | --------------------------------------- | -------------------------------------- |
-| POST   | `/api/auth/register`       | `{name, email, password, role, ward?}` | Returns `{token, user}`                |
-| POST   | `/api/auth/login`          | `{email, password, role?}`             | `role` is enforced if provided         |
-| GET    | `/api/auth/me`             | —                                       | Current user from JWT                  |
-| GET    | `/api/auth/demo-accounts`  | —                                       | List of users (for the demo panel)     |
+| Method | Path                  | Body / Query                                                 | Notes                       |
+| ------ | --------------------- | ------------------------------------------------------------ | --------------------------- |
+| POST   | `/api/auth/register`  | `{name, email, password, role, ward?, department?, phone?}`  | Creates user in correct collection |
+| POST   | `/api/auth/login`     | `{email, password, role}`                                    | Returns `{token, user}`     |
+| GET    | `/api/auth/me`        | —                                                            | Current user                |
 
 ### Issues
 
-| Method | Path                       | Roles                | Description                              |
-| ------ | -------------------------- | -------------------- | ---------------------------------------- |
-| GET    | `/api/issues`              | any                  | Supports `?mine=true` and `?assigned=true` |
-| GET    | `/api/issues/:id`          | any                  | Get one issue                            |
-| POST   | `/api/issues`              | citizen              | Create a new issue                       |
-| PUT    | `/api/issues/:id`          | authority / official | Update status / assigned official / note |
-| POST   | `/api/issues/:id/upvote`   | any                  | Upvote (one per user)                    |
-| DELETE | `/api/issues/:id`          | reporter / authority | Delete issue                             |
+| Method | Path                       | Roles                | Description                                  |
+| ------ | -------------------------- | -------------------- | -------------------------------------------- |
+| GET    | `/api/issues`              | any                  | Supports `?mine=true` `?assigned=true` `?status=X` `?category=X` |
+| GET    | `/api/issues/:id`          | any                  | Get one issue                                |
+| POST   | `/api/issues`              | citizen              | Create — broadcasts to authority room        |
+| PUT    | `/api/issues/:id`          | authority / official | Update status / assignment / priority / note |
+| POST   | `/api/issues/:id/upvote`   | any                  | Upvote (one per user)                        |
+| DELETE | `/api/issues/:id`          | reporter / authority | Delete                                       |
 
 ### Officials
 
-| Method | Path                | Description                                     |
-| ------ | ------------------- | ----------------------------------------------- |
-| GET    | `/api/officials`    | List of officials with active / resolved counts |
+| Method | Path                | Description                                           |
+| ------ | ------------------- | ----------------------------------------------------- |
+| GET    | `/api/officials`    | List of officials with active / resolved issue counts |
 
 ## Configuration (`.env`)
 
@@ -148,7 +196,22 @@ Change `JWT_SECRET` to a long random string before deploying.
 
 ## Development tips
 
-- Run with auto-restart: `npx nodemon server.js`
-- Reset the database any time: `npm run seed`
-- The frontend uses in-browser Babel (no build), so editing any
-  `public/*.jsx` file just requires a browser refresh.
+- Auto-restart on save: `npx nodemon server.js`
+- Reset the database: `npm run seed`
+- The frontend uses in-browser Babel, so editing any `public/*.jsx` file
+  just requires a browser refresh — no build step.
+- Watch the server console: each socket connection / disconnection,
+  every API call, and every emit shows up there.
+
+## Troubleshooting
+
+- **"Couldn't reach the server"** on first load → MongoDB isn't running.
+  Start it (`mongod`) or update `MONGODB_URI` in `.env`.
+- **Login fails with "registered as X, not Y"** → the demo accounts have
+  fixed roles. Switch the role tab on the login screen to match the email.
+- **Live updates aren't working** → check the sidebar pill: green "Live"
+  means the socket is connected; red "Offline" means it's not. Refresh
+  to reconnect.
+- **CDN blocked / offline** → React, Babel and Socket.IO are loaded from
+  unpkg/cdn.socket.io. If you're offline, install them locally with npm
+  and serve from `public/vendor/`.

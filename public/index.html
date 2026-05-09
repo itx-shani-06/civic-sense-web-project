@@ -3,46 +3,44 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#1c2540" />
   <title>CivicSense — Civic Issue Portal</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous" />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
   <script src="https://unpkg.com/react@18.3.1/umd/react.development.js" crossorigin="anonymous"></script>
   <script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" crossorigin="anonymous"></script>
   <script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" crossorigin="anonymous"></script>
-  <style>
-    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-    html, body, #root { height: 100%; }
-    body { font-family: 'DM Sans', sans-serif; -webkit-font-smoothing: antialiased; }
-    ::-webkit-scrollbar { width: 6px; height: 6px; }
-    ::-webkit-scrollbar-track { background: transparent; }
-    ::-webkit-scrollbar-thumb { background: oklch(80% 0.006 250); border-radius: 3px; }
-    input:focus, textarea:focus, select:focus { border-color: oklch(50% 0.08 250) !important; box-shadow: 0 0 0 3px oklch(50% 0.08 250 / 0.12); }
-    button:active { opacity: 0.85; }
-    .splash {
-      position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
-      background: oklch(96% 0.008 250); color: oklch(45% 0.04 250); font-family: 'DM Sans', sans-serif;
-    }
-  </style>
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js" crossorigin="anonymous"></script>
 </head>
 <body>
   <div id="root">
-    <div class="splash">Loading CivicSense…</div>
+    <div class="splash">
+      <div class="splash-logo">⚡</div>
+      <div style="font-weight: 600; color: var(--c-ink);">CivicSense</div>
+      <div style="font-size: 13px;">Loading…</div>
+    </div>
   </div>
 
   <script type="text/babel" src="app-data.jsx"></script>
+  <script type="text/babel" src="app-toast.jsx"></script>
+  <script type="text/babel" src="app-shared.jsx"></script>
   <script type="text/babel" src="app-auth.jsx"></script>
   <script type="text/babel" src="app-citizen.jsx"></script>
   <script type="text/babel" src="app-authority.jsx"></script>
   <script type="text/babel" src="app-official.jsx"></script>
-  <script type="text/babel" src="tweaks-panel.jsx"></script>
 
   <script type="text/babel">
+    const FRESH_TTL_MS = 8000;
+
     function App() {
       const [user, setUser] = React.useState(null);
       const [issues, setIssues] = React.useState([]);
       const [loading, setLoading] = React.useState(true);
       const [bootError, setBootError] = React.useState("");
+      const [freshIds, setFreshIds] = React.useState(new Set());
+      const [activity, setActivity] = React.useState([]);
 
       // Restore session on mount
       React.useEffect(() => {
@@ -61,53 +59,152 @@
         return () => { cancelled = true; };
       }, []);
 
-      // After user is set, fetch issues + officials
+      // After user is set, fetch issues + officials, connect socket
       React.useEffect(() => {
         if (!user) {
           setIssues([]);
+          setActivity([]);
+          sock.disconnect();
           return;
         }
         let cancelled = false;
         (async () => {
           try {
-            const [list, _officials] = await Promise.all([
+            const [list] = await Promise.all([
               api.listIssues(),
-              api.refreshOfficials(),
+              api.refreshOfficials().catch(() => []),
             ]);
             if (!cancelled) setIssues(list);
           } catch (e) {
             if (!cancelled) setBootError(e.message || "Could not load data");
           }
         })();
+        sock.connect();
         return () => { cancelled = true; };
       }, [user?.id]);
+
+      // Mark an issue as "fresh" so the UI can pulse it; auto-clear after TTL
+      const markFresh = React.useCallback((id) => {
+        setFreshIds((prev) => {
+          const n = new Set(prev);
+          n.add(id);
+          return n;
+        });
+        setTimeout(() => {
+          setFreshIds((prev) => {
+            if (!prev.has(id)) return prev;
+            const n = new Set(prev);
+            n.delete(id);
+            return n;
+          });
+        }, FRESH_TTL_MS);
+      }, []);
+
+      const pushActivity = React.useCallback((ev) => {
+        setActivity((prev) => [
+          { id: `${Date.now()}-${Math.random()}`, ts: Date.now(), ...ev },
+          ...prev,
+        ].slice(0, 30));
+      }, []);
+
+      // Socket event handlers — depend on user
+      React.useEffect(() => {
+        if (!user) return;
+        const offCreated = sock.on("issue:created", (issue) => {
+          setIssues((prev) => prev.find((i) => i.id === issue.id) ? prev : [issue, ...prev]);
+          if (user.role === "authority") {
+            markFresh(issue.id);
+            pushActivity({ icon: "📥", label: `New complaint: ${issue.title}` });
+            toast.live({
+              title: "New complaint filed",
+              msg: `${issue.title} · ${issue.location}`,
+            });
+          }
+        });
+
+        const offUpdated = sock.on("issue:updated", (issue) => {
+          setIssues((prev) => {
+            const exists = prev.find((i) => i.id === issue.id);
+            if (!exists) return [issue, ...prev];
+            return prev.map((i) => (i.id === issue.id ? issue : i));
+          });
+          // For officials: if the issue just got assigned to me, pulse it and toast
+          if (user.role === "official" && issue.assignedTo === user.id) {
+            const wasMine = issues.find((i) => i.id === issue.id && i.assignedTo === user.id);
+            if (!wasMine) {
+              markFresh(issue.id);
+              toast.live({ title: "New task assigned", msg: issue.title });
+            }
+          }
+          if (user.role === "authority") {
+            pushActivity({ icon: "✏", label: `Updated: ${issue.title} → ${issue.status}` });
+          }
+          if (user.role === "citizen" && issue.reportedBy === user.id) {
+            const before = issues.find((i) => i.id === issue.id);
+            if (before && before.status !== issue.status) {
+              toast.success("Status updated", `${issue.title} → ${issue.status}`);
+            }
+          }
+        });
+
+        const offDeleted = sock.on("issue:deleted", ({ id }) => {
+          setIssues((prev) => prev.filter((i) => i.id !== id));
+        });
+
+        const offOfficials = sock.on("officials:changed", () => {
+          api.refreshOfficials().catch(() => {});
+        });
+
+        return () => {
+          offCreated && offCreated();
+          offUpdated && offUpdated();
+          offDeleted && offDeleted();
+          offOfficials && offOfficials();
+        };
+      }, [user?.id, user?.role, issues]);
 
       function handleLogin(account) { setUser(account); }
       function handleLogout() {
         api.logout();
         setUser(null);
+        toast.info("Signed out");
       }
 
       if (loading) {
-        return <div className="splash">Loading CivicSense…</div>;
+        return (
+          <div className="splash">
+            <div className="splash-logo">⚡</div>
+            <div style={{ fontWeight: 600, color: "var(--c-ink)" }}>CivicSense</div>
+            <div style={{ fontSize: 13 }}>Loading…</div>
+          </div>
+        );
       }
 
       if (bootError) {
         return (
-          <div className="splash" style={{ flexDirection: "column", gap: 12, padding: 32, textAlign: "center" }}>
-            <div style={{ fontWeight: 700, color: "#dc2626" }}>Couldn't reach the server</div>
-            <div style={{ fontSize: 13, maxWidth: 400 }}>{bootError}</div>
-            <button onClick={() => location.reload()} style={{ marginTop: 8, padding: "8px 16px", borderRadius: 8, border: "1.5px solid oklch(22% 0.07 250)", background: "oklch(22% 0.07 250)", color: "white", fontFamily: "'DM Sans', sans-serif", cursor: "pointer", fontSize: 13, fontWeight: 600 }}>Retry</button>
-          </div>
+          <React.Fragment>
+            <div className="splash" style={{ flexDirection: "column", gap: 14, padding: 32, textAlign: "center" }}>
+              <div style={{ fontSize: 36 }}>⚠</div>
+              <div style={{ fontWeight: 700, color: "#dc2626", fontSize: 16 }}>Couldn't reach the server</div>
+              <div style={{ fontSize: 13, maxWidth: 440, color: "var(--c-muted)" }}>{bootError}</div>
+              <button onClick={() => location.reload()} style={{
+                marginTop: 8, padding: "10px 22px", borderRadius: 10,
+                border: "none", background: "var(--c-ink)", color: "white",
+                fontFamily: "'DM Sans', sans-serif", cursor: "pointer", fontSize: 13, fontWeight: 600,
+              }}>Retry</button>
+            </div>
+            <ToastStack />
+          </React.Fragment>
         );
       }
 
       return (
         <React.Fragment>
           {!user && <AuthScreen onLogin={handleLogin} />}
-          {user && user.role === "citizen"   && <CitizenApp      user={user} issues={issues} setIssues={setIssues} onLogout={handleLogout} />}
-          {user && user.role === "authority" && <AuthorityApp    user={user} issues={issues} setIssues={setIssues} onLogout={handleLogout} />}
-          {user && user.role === "official"  && <FieldOfficialApp user={user} issues={issues} setIssues={setIssues} onLogout={handleLogout} />}
+          {user && user.role === "citizen"   && <CitizenApp      user={user} issues={issues} freshIds={freshIds} setIssues={setIssues} onLogout={handleLogout} />}
+          {user && user.role === "authority" && <AuthorityApp    user={user} issues={issues} freshIds={freshIds} activity={activity} setIssues={setIssues} onLogout={handleLogout} />}
+          {user && user.role === "official"  && <FieldOfficialApp user={user} issues={issues} freshIds={freshIds} setIssues={setIssues} onLogout={handleLogout} />}
+          <ToastStack />
         </React.Fragment>
       );
     }
